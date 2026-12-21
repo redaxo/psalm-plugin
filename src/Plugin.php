@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Redaxo\PsalmPlugin;
 
+use Override;
 use Psalm\Plugin\PluginEntryPointInterface;
 use Psalm\Plugin\RegistrationInterface;
 use Redaxo\PsalmPlugin\Provider\ExceptionMessageTaintProvider;
@@ -13,8 +14,9 @@ use SimpleXMLElement;
 /**
  * @psalm-suppress UnusedClass
  */
-class Plugin implements PluginEntryPointInterface
+final class Plugin implements PluginEntryPointInterface
 {
+    #[Override]
     public function __invoke(RegistrationInterface $registration, ?SimpleXMLElement $config = null): void
     {
         require_once __DIR__ . '/Provider/RexTypeReturnProvider.php';

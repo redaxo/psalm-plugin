@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Redaxo\PsalmPlugin\Provider;
 
+use Override;
 use Psalm\Plugin\EventHandler\Event\AddRemoveCallTaintsEvent;
 use Psalm\Plugin\EventHandler\RemoveCallTaintsInterface;
 use Psalm\Type\TaintKind;
@@ -20,6 +21,7 @@ use function strtolower;
  */
 final class ExceptionMessageTaintProvider implements RemoveCallTaintsInterface
 {
+    #[Override]
     public static function removeCallTaints(AddRemoveCallTaintsEvent $event): int
     {
         if (null !== $event->getArgumentOffset()) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Redaxo\PsalmPlugin\Provider;
 
+use Override;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\ConstFetch;
@@ -33,16 +34,19 @@ use function in_array;
  */
 final class RexTypeReturnProvider implements MethodReturnTypeProviderInterface, FunctionReturnTypeProviderInterface
 {
+    #[Override]
     public static function getClassLikeNames(): array
     {
         return [rex_type::class, rex_request::class, RedaxoType::class, Request::class];
     }
 
+    #[Override]
     public static function getFunctionIds(): array
     {
         return ['rex_get', 'rex_post', 'rex_request', 'rex_server', 'rex_session', 'rex_cookie', 'rex_files', 'rex_env'];
     }
 
+    #[Override]
     public static function getMethodReturnType(MethodReturnTypeProviderEvent $event): ?Union
     {
         if (in_array($event->getFqClasslikeName(), [rex_type::class, RedaxoType::class], true)) {
@@ -81,6 +85,7 @@ final class RexTypeReturnProvider implements MethodReturnTypeProviderInterface, 
         return self::resolveType($argType->value, $argDefault->value ?? null, $event->getSource()->getNodeTypeProvider());
     }
 
+    #[Override]
     public static function getFunctionReturnType(FunctionReturnTypeProviderEvent $event): ?Union
     {
         $callArgs = $event->getCallArgs();
