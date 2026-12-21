@@ -8,6 +8,7 @@ use Override;
 use Psalm\Plugin\PluginEntryPointInterface;
 use Psalm\Plugin\RegistrationInterface;
 use Redaxo\PsalmPlugin\Provider\ExceptionMessageTaintProvider;
+use Redaxo\PsalmPlugin\Provider\ExtensionPointSubjectTaintProvider;
 use Redaxo\PsalmPlugin\Provider\RexTypeReturnProvider;
 use SimpleXMLElement;
 
@@ -26,5 +27,9 @@ final class Plugin implements PluginEntryPointInterface
         require_once __DIR__ . '/Provider/ExceptionMessageTaintProvider.php';
 
         $registration->registerHooksFromClass(ExceptionMessageTaintProvider::class);
+
+        require_once __DIR__ . '/Provider/ExtensionPointSubjectTaintProvider.php';
+
+        $registration->registerHooksFromClass(ExtensionPointSubjectTaintProvider::class);
     }
 }
