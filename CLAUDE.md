@@ -7,11 +7,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `vendor/bin/psalm` – static analysis of the plugin itself
 - `vendor/bin/php-cs-fixer fix` – code style (REDAXO 5 ruleset via `redaxo/php-cs-fixer-config`)
 
-There is no test suite.
+There is no test suite. To check a change, copy `src/` into `vendor/redaxo/psalm-plugin/src/` of a REDAXO checkout and run Psalm there (with a temporary test file for the cases).
 
 ## What the plugin does
 
-Two hook classes in `src/Provider/`, registered in `src/Plugin.php`:
+Three hook classes in `src/Provider/`, registered in `src/Plugin.php`:
 
 **`RexTypeReturnProvider`** infers precise return types for REDAXO's type-casting APIs from their literal arguments:
 
@@ -27,6 +27,8 @@ Default value semantics (mirror REDAXO runtime behaviour):
 - any other default → returned uncast when the key is missing, so its inferred type is unioned in
 
 **`ExceptionMessageTaintProvider`**: Psalm 7 treats `Throwable::getMessage()` as a taint source. If an exception's constructor declares `@psalm-taint-sink html $message`, the message was already checked when the exception was created, so the html taint is removed from `getMessage()`.
+
+**`ExtensionPointSubjectTaintProvider`**: the subject returned by `rex_extension::registerPoint()` / `Extension::dispatch()` is held by a property shared by all extension points, so every subject would taint every result. For calls with `new …(…)` as argument, the result gets only the taints of the subject given to that constructor; for subclasses the subject parameter is resolved by following their `parent::__construct()` calls. Anything it can't resolve keeps Psalm's default behaviour.
 
 ## Compatibility constraints
 

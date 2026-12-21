@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Redaxo\PsalmPlugin\Provider;
 
+use Override;
 use PhpParser\Node;
 use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
@@ -36,6 +37,7 @@ use Psalm\Type\TaintKind;
 use Throwable;
 
 use function array_key_exists;
+use function array_values;
 use function count;
 use function explode;
 use function in_array;
@@ -56,15 +58,16 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
     ];
 
     /** @var array<string, Expr|null> subject arguments (null if none is given) by the location of their call */
-    private static $calls = [];
+    private static array $calls = [];
 
     /**
      * The constructor parameters of extension point classes passed on as subject, by lowercase class name.
      *
      * @var array<string, array{int, string, bool}|false|null>
      */
-    private static $subjectParams = [];
+    private static array $subjectParams = [];
 
+    #[Override]
     public static function beforeExpressionAnalysis(BeforeExpressionAnalysisEvent $event): ?bool
     {
         $call = $event->getExpr();
@@ -81,6 +84,7 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
         return null;
     }
 
+    #[Override]
     public static function removeCallTaints(AddRemoveCallTaintsEvent $event): int
     {
         if (null !== $event->getArgumentOffset() || !isset(self::DISPATCHERS[strtolower($event->getFunctionId())])) {
@@ -90,6 +94,7 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
         return array_key_exists($event->getCodeLocation()->getHash(), self::$calls) ? TaintKind::ALL_INPUT : 0;
     }
 
+    #[Override]
     public static function afterExpressionAnalysis(AfterExpressionAnalysisEvent $event): ?bool
     {
         $call = $event->getExpr();
@@ -131,10 +136,8 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
     /**
      * The subject given to the constructor of the extension point in a call like
      * `rex_extension::registerPoint(new ...(...))`, null if none is given, false for other expressions.
-     *
-     * @return Expr|false|null
      */
-    private static function getSubjectArgument(Codebase $codebase, StatementsSource $source, StaticCall $call)
+    private static function getSubjectArgument(Codebase $codebase, StatementsSource $source, StaticCall $call): Expr|false|null
     {
         if (!$call->class instanceof Name || !$call->name instanceof Identifier) {
             return false;
@@ -178,14 +181,14 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
      *
      * @return array{int, string, bool}|false|null
      */
-    private static function getSubjectParam(Codebase $codebase, string $class, string $baseClass)
+    private static function getSubjectParam(Codebase $codebase, string $class, string $baseClass): array|false|null
     {
         $key = strtolower($class);
         if (!array_key_exists($key, self::$subjectParams)) {
             self::$subjectParams[$key] = false;
             try {
                 self::$subjectParams[$key] = self::resolveSubjectParam($codebase, $class, $baseClass);
-            } catch (Throwable $e) {
+            } catch (Throwable) {
             }
         }
 
@@ -193,7 +196,7 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
     }
 
     /** @return array{int, string, bool}|false|null */
-    private static function resolveSubjectParam(Codebase $codebase, string $class, string $baseClass)
+    private static function resolveSubjectParam(Codebase $codebase, string $class, string $baseClass): array|false|null
     {
         $declaringId = $codebase->getDeclaringMethodId($class . '::__construct');
         if (null === $declaringId) {
@@ -228,11 +231,9 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
         }
 
         $finder = new NodeFinder();
-        $parentCalls = $finder->find((array) $constructor->stmts, static function (Node $node): bool {
-            return $node instanceof StaticCall
-                && $node->class instanceof Name && 'parent' === $node->class->toLowerString()
-                && $node->name instanceof Identifier && '__construct' === $node->name->toLowerString();
-        });
+        $parentCalls = $finder->find((array) $constructor->stmts, static fn (Node $node): bool => $node instanceof StaticCall
+            && $node->class instanceof Name && 'parent' === $node->class->toLowerString()
+            && $node->name instanceof Identifier && '__construct' === $node->name->toLowerString());
         if (1 !== count($parentCalls) || !$parentCalls[0] instanceof StaticCall) {
             return false;
         }
@@ -251,7 +252,7 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
             return false;
         }
 
-        foreach ($constructor->params as $offset => $param) {
+        foreach (array_values($constructor->params) as $offset => $param) {
             if ($param->var instanceof Variable && $param->var->name === $arg->name) {
                 return $param->variadic ? false : [$offset, $arg->name, self::hasLiteralDefault($param)];
             }
@@ -279,9 +280,7 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
     {
         $finder = new NodeFinder();
 
-        return null !== $finder->findFirst((array) $constructor->stmts, static function (Node $node) use ($name): bool {
-            return $node instanceof Assign && $node->var instanceof Variable && $node->var->name === $name;
-        });
+        return null !== $finder->findFirst((array) $constructor->stmts, static fn (Node $node): bool => $node instanceof Assign && $node->var instanceof Variable && $node->var->name === $name);
     }
 
     private static function hasLiteralDefault(Param $param): bool
@@ -302,9 +301,8 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
      * The argument for the parameter, null if not given, false if not known.
      *
      * @param array<Arg|Node\VariadicPlaceholder> $args
-     * @return Expr|false|null
      */
-    private static function getArgument(array $args, int $offset, string $name)
+    private static function getArgument(array $args, int $offset, string $name): Expr|false|null
     {
         foreach ($args as $argOffset => $arg) {
             if (!$arg instanceof Arg || $arg->unpack) {
