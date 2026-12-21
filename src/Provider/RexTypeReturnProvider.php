@@ -26,7 +26,6 @@ use Redaxo\Core\Util\Type as RedaxoType;
 use rex_request;
 use rex_type;
 
-use function assert;
 use function in_array;
 
 /**
@@ -160,8 +159,6 @@ final class RexTypeReturnProvider implements MethodReturnTypeProviderInterface, 
         $types = [];
 
         foreach ($array->items as $item) {
-            assert(null !== $item);
-
             if (!$item->value instanceof Array_) {
                 return $fallback;
             }
