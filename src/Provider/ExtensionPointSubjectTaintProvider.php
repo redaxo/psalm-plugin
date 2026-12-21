@@ -4,11 +4,24 @@ declare(strict_types=1);
 
 namespace Redaxo\PsalmPlugin\Provider;
 
+use PhpParser\Node;
+use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
+use PhpParser\Node\Expr\Array_;
+use PhpParser\Node\Expr\Assign;
+use PhpParser\Node\Expr\ClassConstFetch;
+use PhpParser\Node\Expr\ConstFetch;
 use PhpParser\Node\Expr\New_;
 use PhpParser\Node\Expr\StaticCall;
+use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
+use PhpParser\Node\Name\FullyQualified;
+use PhpParser\Node\Param;
+use PhpParser\Node\Scalar;
+use PhpParser\Node\Stmt\Class_;
+use PhpParser\Node\Stmt\ClassMethod;
+use PhpParser\NodeFinder;
 use Psalm\Codebase;
 use Psalm\CodeLocation;
 use Psalm\Plugin\EventHandler\AfterExpressionAnalysisInterface;
@@ -18,29 +31,50 @@ use Psalm\Plugin\EventHandler\Event\AfterExpressionAnalysisEvent;
 use Psalm\Plugin\EventHandler\Event\BeforeExpressionAnalysisEvent;
 use Psalm\Plugin\EventHandler\RemoveCallTaintsInterface;
 use Psalm\StatementsSource;
+use Psalm\Type;
 use Psalm\Type\TaintKind;
+use Throwable;
 
 use function array_key_exists;
+use function count;
+use function explode;
+use function in_array;
+use function is_string;
 use function strtolower;
 
 /**
- * The subject returned by `rex_extension::registerPoint()` is held by a property of the extension point, which shares
- * its taints among all extension points. For a call creating the extension point in its argument, the call returns
- * the taints of the subject given to that constructor instead.
+ * The subject returned by `rex_extension::registerPoint()` (REDAXO 5) and `Extension::dispatch()` (REDAXO 6) is held by
+ * a property of the extension point, which shares its taints among all extension points. For a call creating the
+ * extension point in its argument, the call returns the taints of the subject given to that constructor instead.
  */
 final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalysisInterface, AfterExpressionAnalysisInterface, RemoveCallTaintsInterface
 {
-    private const REGISTER_POINT = 'rex_extension::registerpoint';
+    /** The dispatching methods (lowercase) and the base classes of their extension points */
+    private const DISPATCHERS = [
+        'rex_extension::registerpoint' => 'rex_extension_point',
+        'redaxo\core\extensionpoint\extension::dispatch' => 'Redaxo\Core\ExtensionPoint\ExtensionPoint',
+    ];
 
-    /** @var array<string, Expr|null> subject arguments (null if not given) by the location of their call */
+    /** @var array<string, Expr|null> subject arguments (null if none is given) by the location of their call */
     private static $calls = [];
+
+    /**
+     * The constructor parameters of extension point classes passed on as subject, by lowercase class name.
+     *
+     * @var array<string, array{int, string, bool}|false|null>
+     */
+    private static $subjectParams = [];
 
     public static function beforeExpressionAnalysis(BeforeExpressionAnalysisEvent $event): ?bool
     {
         $call = $event->getExpr();
+        if (!$call instanceof StaticCall) {
+            return null;
+        }
+
         $source = $event->getStatementsSource();
-        $subject = self::getSubjectArgument($event->getCodebase(), $call);
-        if (false !== $subject && $call instanceof StaticCall) {
+        $subject = self::getSubjectArgument($event->getCodebase(), $source, $call);
+        if (false !== $subject) {
             self::$calls[self::getKey($source, $call)] = $subject;
         }
 
@@ -49,7 +83,7 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
 
     public static function removeCallTaints(AddRemoveCallTaintsEvent $event): int
     {
-        if (null !== $event->getArgumentOffset() || self::REGISTER_POINT !== strtolower($event->getFunctionId())) {
+        if (null !== $event->getArgumentOffset() || !isset(self::DISPATCHERS[strtolower($event->getFunctionId())])) {
             return 0;
         }
 
@@ -83,7 +117,7 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
         }
 
         $location = new CodeLocation($source, $call);
-        $node = $codebase->getTaintNode($source, 'rex_extension_point subject', $location, $subjectType);
+        $node = $codebase->getTaintNode($source, 'extension point subject', $location, $subjectType);
         $nodeTypes->setType($call, $callType->addParentNodes([$node]));
 
         return null;
@@ -95,17 +129,20 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
     }
 
     /**
-     * The subject given to the constructor of the extension point in `rex_extension::registerPoint(new ...(...))`,
-     * null if none is given, false for other expressions.
+     * The subject given to the constructor of the extension point in a call like
+     * `rex_extension::registerPoint(new ...(...))`, null if none is given, false for other expressions.
      *
      * @return Expr|false|null
      */
-    private static function getSubjectArgument(Codebase $codebase, Expr $call)
+    private static function getSubjectArgument(Codebase $codebase, StatementsSource $source, StaticCall $call)
     {
-        if (!$call instanceof StaticCall || !$call->class instanceof Name || !$call->name instanceof Identifier) {
+        if (!$call->class instanceof Name || !$call->name instanceof Identifier) {
             return false;
         }
-        if (self::REGISTER_POINT !== strtolower($call->class->toString() . '::' . $call->name->toString())) {
+
+        $dispatcher = self::resolveName($source, $call->class);
+        $baseClass = null === $dispatcher ? null : self::DISPATCHERS[strtolower($dispatcher . '::' . $call->name->toString())] ?? null;
+        if (null === $baseClass) {
             return false;
         }
 
@@ -114,28 +151,187 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
             return false;
         }
 
-        $class = $new->class->toString();
-        if ('rex_extension_point' !== strtolower($class) && !$codebase->classExtends($class, 'rex_extension_point')) {
+        $class = self::resolveName($source, $new->class);
+        if (null === $class || strtolower($class) !== strtolower($baseClass) && !$codebase->classExtends($class, $baseClass)) {
             return false;
         }
 
-        $constructorId = $class . '::__construct';
-        if (!$codebase->methodExists($constructorId)) {
+        $param = self::getSubjectParam($codebase, $class, $baseClass);
+        if (!$param) {
+            return $param;
+        }
+
+        $arg = self::getArgument($new->getArgs(), $param[0], $param[1]);
+        if (false === $arg) {
+            return false;
+        }
+        if (null === $arg) {
+            return $param[2] ? null : false;
+        }
+
+        return $arg;
+    }
+
+    /**
+     * The offset and the name of the constructor parameter passed on as subject, and whether its default value is
+     * free of taints; null if the constructor passes on no subject, false if that is not known.
+     *
+     * @return array{int, string, bool}|false|null
+     */
+    private static function getSubjectParam(Codebase $codebase, string $class, string $baseClass)
+    {
+        $key = strtolower($class);
+        if (!array_key_exists($key, self::$subjectParams)) {
+            self::$subjectParams[$key] = false;
+            try {
+                self::$subjectParams[$key] = self::resolveSubjectParam($codebase, $class, $baseClass);
+            } catch (Throwable $e) {
+            }
+        }
+
+        return self::$subjectParams[$key];
+    }
+
+    /** @return array{int, string, bool}|false|null */
+    private static function resolveSubjectParam(Codebase $codebase, string $class, string $baseClass)
+    {
+        $declaringId = $codebase->getDeclaringMethodId($class . '::__construct');
+        if (null === $declaringId) {
             return false;
         }
 
-        foreach ($codebase->getMethodParams($constructorId) as $offset => $param) {
-            if ('subject' !== $param->name) {
-                continue;
+        $declaringClass = explode('::', $declaringId)[0];
+        if (strtolower($declaringClass) === strtolower($baseClass)) {
+            foreach ($codebase->getMethodParams($declaringId) as $offset => $param) {
+                if ('subject' === $param->name) {
+                    return [$offset, $param->name, true];
+                }
             }
 
-            foreach ($new->getArgs() as $argOffset => $arg) {
-                if (null !== $arg->name ? 'subject' === $arg->name->toString() : $argOffset === $offset) {
-                    return $arg->value;
-                }
+            return false;
+        }
+
+        /** @psalm-suppress InternalMethod */
+        $storage = $codebase->classlike_storage_provider->get($declaringClass);
+        if (null === $storage->parent_class || null === $storage->location) {
+            return false;
+        }
+
+        $constructor = self::findConstructor($codebase, $storage->location->file_path, $storage->name);
+        if (null === $constructor) {
+            return false;
+        }
+
+        $parentParam = self::getSubjectParam($codebase, $storage->parent_class, $baseClass);
+        if (!$parentParam) {
+            return $parentParam;
+        }
+
+        $finder = new NodeFinder();
+        $parentCalls = $finder->find((array) $constructor->stmts, static function (Node $node): bool {
+            return $node instanceof StaticCall
+                && $node->class instanceof Name && 'parent' === $node->class->toLowerString()
+                && $node->name instanceof Identifier && '__construct' === $node->name->toLowerString();
+        });
+        if (1 !== count($parentCalls) || !$parentCalls[0] instanceof StaticCall) {
+            return false;
+        }
+
+        $arg = self::getArgument($parentCalls[0]->getArgs(), $parentParam[0], $parentParam[1]);
+        if (false === $arg) {
+            return false;
+        }
+        if (null === $arg) {
+            return $parentParam[2] ? null : false;
+        }
+        if (self::isLiteral($arg)) {
+            return null;
+        }
+        if (!$arg instanceof Variable || !is_string($arg->name) || self::isAssigned($constructor, $arg->name)) {
+            return false;
+        }
+
+        foreach ($constructor->params as $offset => $param) {
+            if ($param->var instanceof Variable && $param->var->name === $arg->name) {
+                return $param->variadic ? false : [$offset, $arg->name, self::hasLiteralDefault($param)];
+            }
+        }
+
+        return false;
+    }
+
+    private static function findConstructor(Codebase $codebase, string $filePath, string $class): ?ClassMethod
+    {
+        $parts = explode('\\', $class);
+        $shortName = strtolower($parts[count($parts) - 1]);
+
+        $finder = new NodeFinder();
+        foreach ($finder->findInstanceOf($codebase->getStatementsForFile($filePath), Class_::class) as $node) {
+            if (null !== $node->name && $shortName === $node->name->toLowerString()) {
+                return $node->getMethod('__construct');
             }
         }
 
         return null;
+    }
+
+    private static function isAssigned(ClassMethod $constructor, string $name): bool
+    {
+        $finder = new NodeFinder();
+
+        return null !== $finder->findFirst((array) $constructor->stmts, static function (Node $node) use ($name): bool {
+            return $node instanceof Assign && $node->var instanceof Variable && $node->var->name === $name;
+        });
+    }
+
+    private static function hasLiteralDefault(Param $param): bool
+    {
+        return null === $param->default || self::isLiteral($param->default);
+    }
+
+    private static function isLiteral(Expr $expr): bool
+    {
+        if ($expr instanceof Scalar || $expr instanceof ConstFetch || $expr instanceof ClassConstFetch) {
+            return true;
+        }
+
+        return $expr instanceof Array_ && [] === $expr->items;
+    }
+
+    /**
+     * The argument for the parameter, null if not given, false if not known.
+     *
+     * @param array<Arg|Node\VariadicPlaceholder> $args
+     * @return Expr|false|null
+     */
+    private static function getArgument(array $args, int $offset, string $name)
+    {
+        foreach ($args as $argOffset => $arg) {
+            if (!$arg instanceof Arg || $arg->unpack) {
+                return false;
+            }
+            if (null !== $arg->name ? $name === $arg->name->toString() : $argOffset === $offset) {
+                return $arg->value;
+            }
+        }
+
+        return null;
+    }
+
+    private static function resolveName(StatementsSource $source, Name $name): ?string
+    {
+        /** @var mixed $resolved */
+        $resolved = $name->getAttribute('resolvedName');
+        if (is_string($resolved)) {
+            return $resolved;
+        }
+        if ($name instanceof FullyQualified) {
+            return $name->toString();
+        }
+        if (in_array($name->toLowerString(), ['self', 'static', 'parent'], true)) {
+            return null;
+        }
+
+        return Type::getFQCLNFromString($name->toString(), $source->getAliases());
     }
 }
