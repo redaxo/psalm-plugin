@@ -10,6 +10,7 @@ use Psalm\Plugin\RegistrationInterface;
 use Redaxo\PsalmPlugin\Provider\ExceptionMessageTaintProvider;
 use Redaxo\PsalmPlugin\Provider\ExtensionPointSubjectTaintProvider;
 use Redaxo\PsalmPlugin\Provider\RexTypeReturnProvider;
+use Redaxo\PsalmPlugin\Provider\SqlWhereTaintProvider;
 use SimpleXMLElement;
 
 /**
@@ -31,5 +32,9 @@ final class Plugin implements PluginEntryPointInterface
         require_once __DIR__ . '/Provider/ExtensionPointSubjectTaintProvider.php';
 
         $registration->registerHooksFromClass(ExtensionPointSubjectTaintProvider::class);
+
+        require_once __DIR__ . '/Provider/SqlWhereTaintProvider.php';
+
+        $registration->registerHooksFromClass(SqlWhereTaintProvider::class);
     }
 }

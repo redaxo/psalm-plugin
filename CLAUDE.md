@@ -11,7 +11,7 @@ There is no test suite. To check a change, copy `src/` into `vendor/redaxo/psalm
 
 ## What the plugin does
 
-Three hook classes in `src/Provider/`, registered in `src/Plugin.php`:
+Four hook classes in `src/Provider/`, registered in `src/Plugin.php`:
 
 **`RexTypeReturnProvider`** infers precise return types for REDAXO's type-casting APIs from their literal arguments:
 
@@ -29,6 +29,8 @@ Default value semantics (mirror REDAXO runtime behaviour):
 **`ExceptionMessageTaintProvider`**: Psalm 7 treats `Throwable::getMessage()` as a taint source. If an exception's constructor declares `@psalm-taint-sink html $message`, the message was already checked when the exception was created, so the html taint is removed from `getMessage()`.
 
 **`ExtensionPointSubjectTaintProvider`**: the subject returned by `rex_extension::registerPoint()` / `Extension::dispatch()` is held by a property shared by all extension points, so every subject would taint every result. For calls with `new …(…)` as argument, the result gets only the taints of the subject given to that constructor; for subclasses the subject parameter is resolved by following their `parent::__construct()` calls. Anything it can't resolve keeps Psalm's default behaviour.
+
+**`SqlWhereTaintProvider`**: `rex_sql::setWhere()` / `Sql::setWhere()` binds the values of an array as parameters, so the sql taints are removed from an array argument. String conditions stay tracked.
 
 ## Compatibility constraints
 
