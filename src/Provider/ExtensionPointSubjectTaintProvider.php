@@ -7,9 +7,12 @@ namespace Redaxo\PsalmPlugin\Provider;
 use Override;
 use PhpParser\Node;
 use PhpParser\Node\Arg;
+use PhpParser\Node\ClosureUse;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\Assign;
+use PhpParser\Node\Expr\AssignOp;
+use PhpParser\Node\Expr\AssignRef;
 use PhpParser\Node\Expr\ClassConstFetch;
 use PhpParser\Node\Expr\ConstFetch;
 use PhpParser\Node\Expr\New_;
@@ -20,8 +23,13 @@ use PhpParser\Node\Name;
 use PhpParser\Node\Name\FullyQualified;
 use PhpParser\Node\Param;
 use PhpParser\Node\Scalar;
+use PhpParser\Node\Scalar\InterpolatedString;
+use PhpParser\Node\StaticVar;
+use PhpParser\Node\Stmt\Catch_;
 use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\ClassMethod;
+use PhpParser\Node\Stmt\Foreach_;
+use PhpParser\Node\Stmt\Global_;
 use PhpParser\NodeFinder;
 use Psalm\Codebase;
 use Psalm\CodeLocation;
@@ -36,6 +44,7 @@ use Psalm\Type;
 use Psalm\Type\TaintKind;
 use Throwable;
 
+use function array_filter;
 use function array_key_exists;
 use function array_values;
 use function count;
@@ -248,7 +257,7 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
         if (self::isLiteral($arg)) {
             return null;
         }
-        if (!$arg instanceof Variable || !is_string($arg->name) || self::isAssigned($constructor, $arg->name)) {
+        if (!$arg instanceof Variable || !is_string($arg->name) || self::isPossiblyChanged($constructor, $parentCalls[0], $arg->name)) {
             return false;
         }
 
@@ -276,11 +285,29 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
         return null;
     }
 
-    private static function isAssigned(ClassMethod $constructor, string $name): bool
+    /**
+     * Whether the variable may be changed in the constructor. Arguments of other calls count as well, as they could be
+     * passed by reference.
+     */
+    private static function isPossiblyChanged(ClassMethod $constructor, StaticCall $parentCall, string $name): bool
     {
         $finder = new NodeFinder();
+        $isVariable = static fn (Node $node): bool => $node instanceof Variable && $node->name === $name;
 
-        return null !== $finder->findFirst((array) $constructor->stmts, static fn (Node $node): bool => $node instanceof Assign && $node->var instanceof Variable && $node->var->name === $name);
+        return null !== $finder->findFirst((array) $constructor->stmts, static function (Node $node) use ($finder, $isVariable, $parentCall): bool {
+            $targets = match (true) {
+                $node instanceof Assign, $node instanceof AssignOp => [$node->var],
+                $node instanceof AssignRef => [$node->var, $node->expr],
+                $node instanceof Foreach_ => [$node->keyVar, $node->valueVar, $node->byRef ? $node->expr : null],
+                $node instanceof ClosureUse => [$node->byRef ? $node->var : null],
+                $node instanceof Catch_, $node instanceof StaticVar => [$node->var],
+                $node instanceof Global_ => $node->vars,
+                $node instanceof Arg => [in_array($node, $parentCall->args, true) ? null : $node->value],
+                default => [],
+            };
+
+            return null !== $finder->findFirst(array_filter($targets), $isVariable);
+        });
     }
 
     private static function hasLiteralDefault(Param $param): bool
@@ -290,6 +317,9 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
 
     private static function isLiteral(Expr $expr): bool
     {
+        if ($expr instanceof InterpolatedString) {
+            return false;
+        }
         if ($expr instanceof Scalar || $expr instanceof ConstFetch || $expr instanceof ClassConstFetch) {
             return true;
         }
