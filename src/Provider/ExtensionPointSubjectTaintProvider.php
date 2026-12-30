@@ -144,7 +144,8 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
 
     /**
      * The subject given to the constructor of the extension point in a call like
-     * `rex_extension::registerPoint(new ...(...))`, null if none is given, false for other expressions.
+     * `rex_extension::registerPoint(new ...(...))` or `rex_extension::registerPoint($ep = new ...(...))`, null if none is
+     * given, false for other expressions.
      */
     private static function getSubjectArgument(Codebase $codebase, StatementsSource $source, StaticCall $call): Expr|false|null
     {
@@ -159,6 +160,9 @@ final class ExtensionPointSubjectTaintProvider implements BeforeExpressionAnalys
         }
 
         $new = $call->getArgs()[0]->value ?? null;
+        if ($new instanceof Assign) {
+            $new = $new->expr;
+        }
         if (!$new instanceof New_ || !$new->class instanceof Name) {
             return false;
         }
